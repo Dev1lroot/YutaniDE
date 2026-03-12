@@ -14,11 +14,44 @@ void init_taskbar(Display* dpy, Window root) {
     screen_w = DisplayWidth(dpy, screen);
     screen_h = DisplayHeight(dpy, screen);
 
-    // Создаем окно панели в самом низу
     bar_win = XCreateSimpleWindow(dpy, root, 0, screen_h - BAR_HEIGHT, screen_w, BAR_HEIGHT, 0, 0, 0x1A1A1A);
     
-    // Выводим панель поверх всех окон (насколько это возможно в X11 без композитора)
+    // Подписываем само окно панели на клики
+    XSelectInput(dpy, bar_win, ButtonPressMask | ExposureMask);
+    
     XMapRaised(dpy, bar_win);
+}
+
+void handle_taskbar_click(Display* dpy, XEvent& ev) {
+    // Проверяем, что клик был именно по окну панели
+    if (ev.type != ButtonPress || ev.xbutton.window != bar_win) return;
+
+    int click_x = ev.xbutton.x;
+    int centerX = screen_w / 2;
+
+    for (int i = 0; i < (int)tasks.size(); ++i) {
+        int x = centerX - (TASK_WIDTH / 2) + (i - current_idx) * TASK_WIDTH;
+        if (click_x >= x && click_x <= x + TASK_WIDTH) {
+            current_idx = i;
+            Window win_to_restore = tasks[i].win;
+
+            // Находим фрейм (родителя) этого окна, чтобы восстановить декорации
+            Window root_ret, parent_ret, *children_ret;
+            unsigned int nchildren_ret;
+            if (XQueryTree(dpy, win_to_restore, &root_ret, &parent_ret, &children_ret, &nchildren_ret)) {
+                // Если родитель не Root, значит это наш фрейм
+                if (parent_ret != root_ret) {
+                    XMapRaised(dpy, parent_ret);
+                }
+                if (children_ret) XFree(children_ret);
+            }
+
+            XMapRaised(dpy, win_to_restore);
+            XSetInputFocus(dpy, win_to_restore, RevertToParent, CurrentTime);
+            draw_taskbar(dpy); // Перерисовываем, так как фокус сменился
+            break;
+        }
+    }
 }
 
 void add_task(Window win, const char* name) {

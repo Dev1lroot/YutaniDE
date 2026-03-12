@@ -26,6 +26,7 @@ int main() {
         handle_hotkey(display, ev);
         handle_wm_events(display, ev);
         draw_taskbar(display);
+        handle_taskbar_click(display, ev); // Вот и всё
     }
 
     XCloseDisplay(display);

@@ -22,15 +22,22 @@ void frame_window(Display* dpy, Window win) {
 
     if (attrs.override_redirect || win == None) return;
 
+    // Устанавливаем минимально разумные размеры, если приложение тупит
+    int w = (attrs.width > 10) ? attrs.width : 600;
+    int h = (attrs.height > 10) ? attrs.height : 400;
+
     Window frame = XCreateSimpleWindow(
         dpy, DefaultRootWindow(dpy),
-        attrs.x, attrs.y, attrs.width + 8, attrs.height + 40,
+        attrs.x, attrs.y, w + 8, h + 40,
         0, 0, 0x2E2E2E
     );
 
     XSelectInput(dpy, frame, SubstructureRedirectMask | SubstructureNotifyMask | 
                              ExposureMask | ButtonPressMask | ButtonReleaseMask | 
                              PointerMotionMask);
+
+    // Перемещаем и ресайзим само клиентское окно ПЕРЕД репарентингом
+    XMoveResizeWindow(dpy, win, 4, 32, w, h);
     
     XReparentWindow(dpy, win, frame, 4, 32);
     XMapWindow(dpy, frame);
@@ -110,7 +117,34 @@ void handle_wm_events(Display* dpy, XEvent& ev) {
         if (click_y >= BTN_Y && click_y <= BTN_Y + BTN_SIZE) {
             // Close
             if (click_x >= (int)attrs.width - 26 && click_x <= (int)attrs.width - 6) {
-                XKillClient(dpy, client);
+                Atom wm_protocols = XInternAtom(dpy, "WM_PROTOCOLS", False);
+                Atom wm_delete_window = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
+
+                // Проверяем, поддерживает ли приложение вежливое закрытие
+                Atom* protocols;
+                int n;
+                bool supports_delete = false;
+                if (XGetWMProtocols(dpy, client, &protocols, &n)) {
+                    for (int i = 0; i < n; i++) {
+                        if (protocols[i] == wm_delete_window) supports_delete = true;
+                    }
+                    XFree(protocols);
+                }
+
+                if (supports_delete) {
+                    // Отправляем клиентское сообщение "Закройся, пожалуйста"
+                    XEvent msg;
+                    msg.xclient.type = ClientMessage;
+                    msg.xclient.message_type = wm_protocols;
+                    msg.xclient.window = client;
+                    msg.xclient.format = 32;
+                    msg.xclient.data.l[0] = wm_delete_window;
+                    msg.xclient.data.l[1] = CurrentTime;
+                    XSendEvent(dpy, client, False, 0, &msg);
+                } else {
+                    // Если приложение старое/тупое и не понимает протоколов — убиваем жестко
+                    XKillClient(dpy, client);
+                }
                 return;
             }
             // Maximize
