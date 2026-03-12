@@ -11,6 +11,13 @@ static XButtonEvent start_mouse;
 static XWindowAttributes start_attrs;
 bool win_pressed = false;
 
+struct WindowGeometry {
+    int x, y, width, height;
+};
+
+static std::map<Window, WindowGeometry> saved_geometries;
+static std::map<Window, bool> is_maximized;
+
 // Константы кнопок
 const int BTN_SIZE = 20;
 const int BTN_GAP = 6;
@@ -26,11 +33,16 @@ void frame_window(Display* dpy, Window win) {
     int w = (attrs.width > 10) ? attrs.width : 600;
     int h = (attrs.height > 10) ? attrs.height : 400;
 
+    // Создаем окно
     Window frame = XCreateSimpleWindow(
         dpy, DefaultRootWindow(dpy),
         attrs.x, attrs.y, w + 8, h + 40,
         0, 0, 0x2E2E2E
     );
+
+    // Сохраняем геометрию фрейма, чтобы кнопке Maximize было куда откатываться
+    saved_geometries[frame] = {attrs.x, attrs.y, w + 8, h + 40};
+    is_maximized[frame] = false;
 
     XSelectInput(dpy, frame, SubstructureRedirectMask | SubstructureNotifyMask | 
                              ExposureMask | ButtonPressMask | ButtonReleaseMask | 
@@ -39,6 +51,7 @@ void frame_window(Display* dpy, Window win) {
     // Перемещаем и ресайзим само клиентское окно ПЕРЕД репарентингом
     XMoveResizeWindow(dpy, win, 4, 32, w, h);
     
+    // Репарентинг
     XReparentWindow(dpy, win, frame, 4, 32);
     XMapWindow(dpy, frame);
     XMapWindow(dpy, win);
@@ -116,7 +129,8 @@ void handle_wm_events(Display* dpy, XEvent& ev) {
         // Проверка кликов по кнопкам (Y у всех один и тот же)
         if (click_y >= BTN_Y && click_y <= BTN_Y + BTN_SIZE) {
             // Close
-            if (click_x >= (int)attrs.width - 26 && click_x <= (int)attrs.width - 6) {
+            if (click_x >= (int)attrs.width - 26 && click_x <= (int)attrs.width - 6)
+            {
                 Atom wm_protocols = XInternAtom(dpy, "WM_PROTOCOLS", False);
                 Atom wm_delete_window = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
 
@@ -145,6 +159,11 @@ void handle_wm_events(Display* dpy, XEvent& ev) {
                     // Если приложение старое/тупое и не понимает протоколов — убиваем жестко
                     XKillClient(dpy, client);
                 }
+
+                // Убираем окно из нашей базы статусов окна
+                saved_geometries.erase(frame);
+                is_maximized.erase(frame);
+
                 return;
             }
             // Maximize
@@ -181,12 +200,30 @@ void handle_wm_events(Display* dpy, XEvent& ev) {
         active_frame = None;
     }
     else if (ev.type == UnmapNotify || ev.type == DestroyNotify) {
-        // Очистка если окно реально исчезло
-        for (auto it = frames.begin(); it != frames.end(); ++it) {
-            if (it->second == ev.xunmap.window || it->first == ev.xunmap.window) {
-                remove_task(it->second);
-                frames.erase(it);
-                break;
+        // Нам нужно найти, чье это окно. 
+        // Важно: событие может прийти как для фрейма, так и для клиента.
+        for (auto it = frames.begin(); it != frames.end(); ) {
+            Window frame = it->first;
+            Window client = it->second;
+
+            if (client == ev.xany.window || frame == ev.xany.window) {
+                // 1. Убираем из таскбара
+                remove_task(client);
+                
+                // 2. Если уничтожен клиент, нам БОЛЬШЕ НЕ НУЖЕН фрейм. Уничтожаем его.
+                // Используем XDestroyWindow только для фрейма.
+                if (ev.type == DestroyNotify && ev.xdestroywindow.window == client) {
+                    XDestroyWindow(dpy, frame);
+                } else if (ev.type == UnmapNotify && ev.xunmap.window == client) {
+                    // Если окно просто анмапнулось (скрылось), скрываем и фрейм
+                    XUnmapWindow(dpy, frame);
+                }
+
+                // 3. Стираем из мапы и выходим из цикла
+                it = frames.erase(it);
+                break; 
+            } else {
+                ++it;
             }
         }
     }
@@ -195,12 +232,31 @@ void handle_wm_events(Display* dpy, XEvent& ev) {
 void maximize_window(Display* dpy, Window client) {
     int sw = DisplayWidth(dpy, DefaultScreen(dpy));
     int sh = DisplayHeight(dpy, DefaultScreen(dpy));
-    
+    const int BAR_H = 40;
+
     for (auto const& [frame, win] : frames) {
         if (win == client) {
-            // Ресайзим фрейм и клиент под размер экрана минус панель
-            XMoveResizeWindow(dpy, frame, 0, 0, sw, sh - 40);
-            XMoveResizeWindow(dpy, win, 4, 32, sw - 8, sh - 40 - 36);
+            if (!is_maximized[frame]) {
+                // СОХРАНЯЕМ текущие размеры перед максимизацией
+                XWindowAttributes attrs;
+                XGetWindowAttributes(dpy, frame, &attrs);
+                saved_geometries[frame] = {attrs.x, attrs.y, attrs.width, attrs.height};
+
+                // МАКСИМИЗИРУЕМ
+                XMoveResizeWindow(dpy, frame, 0, 0, sw, sh - BAR_H);
+                // Внутреннее окно: -8px по ширине (рамки), -40px по высоте (шапка + нижний бортик)
+                XMoveResizeWindow(dpy, win, 4, 32, sw - 8, sh - BAR_H - 36);
+                
+                is_maximized[frame] = true;
+            } else {
+                // ВОССТАНАВЛИВАЕМ из сохраненных данных
+                WindowGeometry geom = saved_geometries[frame];
+                XMoveResizeWindow(dpy, frame, geom.x, geom.y, geom.width, geom.height);
+                XMoveResizeWindow(dpy, win, 4, 32, geom.width - 8, geom.height - 40);
+                
+                is_maximized[frame] = false;
+            }
+            
             XMapRaised(dpy, frame);
             XMapRaised(dpy, win);
             break;
