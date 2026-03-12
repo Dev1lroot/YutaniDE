@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Yutani (x11)
+Comment=Minimalistic Functional Desktop Environment
+Exec=/home/dev1lroot/Desktop/YutaniDE/run.sh
+Icon=preferences-desktop-display
+Type=Application
+DesktopNames=YutaniDE

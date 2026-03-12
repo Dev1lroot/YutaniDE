@@ -6,6 +6,8 @@ WM_BIN="./yutani"
 SESSION_CONF=".yutani_session"
 LOCK_FILE="/tmp/.X$TARGET_DISPLAY-lock"
 SOCKET_FILE="/tmp/.X11-unix/X$TARGET_DISPLAY"
+export QT_QPA_PLATFORMTHEME=qt5ct
+export EDITOR=nano
 
 echo "=== Yutani DE Launcher ==="
 
@@ -36,9 +38,12 @@ fi
 # 3. Подготовка сессии (тестовые программы)
 cat <<EOF > "$SESSION_CONF"
 #!/bin/bash
+export DISPLAY=":$TARGET_DISPLAY"
 # Эти программы запустятся сразу после старта X-сервера
 xterm -geometry 80x24+50+50 &
 xcalc -geometry +400+50 &
+flatpak run org.gimp.GIMP &
+firefox &
 # Запускаем сам WM (основной процесс сессии)
 $WM_BIN
 EOF
@@ -47,9 +52,7 @@ chmod +x "$SESSION_CONF"
 # 4. Логика запуска
 if [ -z "$DISPLAY" ]; then
     echo "Запуск из TTY на :$TARGET_DISPLAY..."
-    # vt$(fgconsole) сажает иксы на текущий терминал, чтобы видеть вывод yutani
-    # timeout 60s - страховка от зависания
-    sudo timeout 60s xinit "./$SESSION_CONF" -- ":$TARGET_DISPLAY" vt$(fgconsole) -noreset -keeptty
+    xinit "./$SESSION_CONF" -- ":$TARGET_DISPLAY" vt$(fgconsole) -noreset -keeptty
 else
     echo "Запуск в Xephyr (окно в окне) на :$TARGET_DISPLAY..."
     if ! command -v Xephyr &> /dev/null; then
@@ -59,7 +62,7 @@ else
     fi
 
     # Запускаем сервер Xephyr в фоне
-    Xephyr -br -ac -noreset -screen 1280x720 ":$TARGET_DISPLAY" &
+    Xephyr -br -ac -noreset -screen 1920x1080 ":$TARGET_DISPLAY" &
     XE_PID=$!
 
     # Ждем, пока сервер создаст сокет
