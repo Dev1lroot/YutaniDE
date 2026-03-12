@@ -1,0 +1,185 @@
+#include "wm.h"
+#include "taskbar.h"
+#include <X11/Xutil.h>
+#include <map>
+#include <cstring>
+#include <algorithm>
+
+static std::map<Window, Window> frames;
+static Window active_frame = None;
+static XButtonEvent start_mouse;
+static XWindowAttributes start_attrs;
+bool win_pressed = false;
+
+// Константы кнопок
+const int BTN_SIZE = 20;
+const int BTN_GAP = 6;
+const int BTN_Y = 6;
+
+void frame_window(Display* dpy, Window win) {
+    XWindowAttributes attrs;
+    XGetWindowAttributes(dpy, win, &attrs);
+
+    if (attrs.override_redirect || win == None) return;
+
+    Window frame = XCreateSimpleWindow(
+        dpy, DefaultRootWindow(dpy),
+        attrs.x, attrs.y, attrs.width + 8, attrs.height + 40,
+        0, 0, 0x2E2E2E
+    );
+
+    XSelectInput(dpy, frame, SubstructureRedirectMask | SubstructureNotifyMask | 
+                             ExposureMask | ButtonPressMask | ButtonReleaseMask | 
+                             PointerMotionMask);
+    
+    XReparentWindow(dpy, win, frame, 4, 32);
+    XMapWindow(dpy, frame);
+    XMapWindow(dpy, win);
+
+    frames[frame] = win;
+
+    char* name;
+    if (XFetchName(dpy, win, &name)) {
+        add_task(win, name);
+        XFree(name);
+    } else {
+        add_task(win, "Unknown App");
+    }
+}
+
+void draw_frame(Display* dpy, Window frame) {
+    GC gc = DefaultGC(dpy, DefaultScreen(dpy));
+    XWindowAttributes attrs;
+    XGetWindowAttributes(dpy, frame, &attrs);
+
+    // Заголовок (шапка)
+    XSetForeground(dpy, gc, 0x3C3C3C); 
+    XFillRectangle(dpy, frame, gc, 0, 0, attrs.width, 32);
+
+    // Инсет-рамка при зажатом Win
+    if (win_pressed) {
+        XSetForeground(dpy, gc, 0x4A90E2);
+        XFillRectangle(dpy, frame, gc, 0, 32, 4, attrs.height - 32);
+        XFillRectangle(dpy, frame, gc, attrs.width - 4, 32, 4, attrs.height - 32);
+        XFillRectangle(dpy, frame, gc, 0, attrs.height - 4, attrs.width, 4);
+    }
+
+    // Кнопки справа
+    // Close (Red)
+    XSetForeground(dpy, gc, 0xFF5F56);
+    XFillRectangle(dpy, frame, gc, attrs.width - 26, BTN_Y, BTN_SIZE, BTN_SIZE);
+    // Maximize (Green)
+    XSetForeground(dpy, gc, 0x27C93F);
+    XFillRectangle(dpy, frame, gc, attrs.width - 52, BTN_Y, BTN_SIZE, BTN_SIZE);
+    // Minimize (Yellow)
+    XSetForeground(dpy, gc, 0xFFBD2E);
+    XFillRectangle(dpy, frame, gc, attrs.width - 78, BTN_Y, BTN_SIZE, BTN_SIZE);
+    
+    // Текст заголовка
+    XSetForeground(dpy, gc, 0xFFFFFF);
+    char* name;
+    if (XFetchName(dpy, frames[frame], &name)) {
+        XDrawString(dpy, frame, gc, 10, 20, name, strlen(name));
+        XFree(name);
+    }
+}
+
+void handle_wm_events(Display* dpy, XEvent& ev) {
+    Window root_ret, child_ret;
+    int root_x, root_y, win_x, win_y;
+    unsigned int mask;
+    XQueryPointer(dpy, DefaultRootWindow(dpy), &root_ret, &child_ret, &root_x, &root_y, &win_x, &win_y, &mask);
+    win_pressed = (mask & Mod4Mask);
+
+    if (ev.type == MapRequest) {
+        frame_window(dpy, ev.xmaprequest.window);
+    } 
+    else if (ev.type == Expose) {
+        if (frames.count(ev.xexpose.window)) draw_frame(dpy, ev.xexpose.window);
+    }
+    else if (ev.type == ButtonPress && frames.count(ev.xbutton.window)) {
+        Window frame = ev.xbutton.window;
+        Window client = frames[frame];
+        XWindowAttributes attrs;
+        XGetWindowAttributes(dpy, frame, &attrs);
+
+        int click_x = ev.xbutton.x;
+        int click_y = ev.xbutton.y;
+
+        // Проверка кликов по кнопкам (Y у всех один и тот же)
+        if (click_y >= BTN_Y && click_y <= BTN_Y + BTN_SIZE) {
+            // Close
+            if (click_x >= (int)attrs.width - 26 && click_x <= (int)attrs.width - 6) {
+                XKillClient(dpy, client);
+                return;
+            }
+            // Maximize
+            if (click_x >= (int)attrs.width - 52 && click_x <= (int)attrs.width - 32) {
+                maximize_window(dpy, client);
+                return;
+            }
+            // Minimize
+            if (click_x >= (int)attrs.width - 78 && click_x <= (int)attrs.width - 58) {
+                minimize_window(dpy, client);
+                return;
+            }
+        }
+
+        active_frame = frame;
+        XGetWindowAttributes(dpy, active_frame, &start_attrs);
+        start_mouse = ev.xbutton;
+        XRaiseWindow(dpy, active_frame);
+    }
+    else if (ev.type == MotionNotify && active_frame != None) {
+        int dx = ev.xmotion.x_root - start_mouse.x_root;
+        int dy = ev.xmotion.y_root - start_mouse.y_root;
+
+        if (win_pressed) {
+            int new_w = std::max(120, start_attrs.width + dx);
+            int new_h = std::max(60, start_attrs.height + dy);
+            XMoveResizeWindow(dpy, active_frame, start_attrs.x, start_attrs.y, new_w, new_h);
+            XMoveResizeWindow(dpy, frames[active_frame], 4, 32, new_w - 8, new_h - 40);
+        } else {
+            XMoveWindow(dpy, active_frame, start_attrs.x + dx, start_attrs.y + dy);
+        }
+    }
+    else if (ev.type == ButtonRelease) {
+        active_frame = None;
+    }
+    else if (ev.type == UnmapNotify || ev.type == DestroyNotify) {
+        // Очистка если окно реально исчезло
+        for (auto it = frames.begin(); it != frames.end(); ++it) {
+            if (it->second == ev.xunmap.window || it->first == ev.xunmap.window) {
+                remove_task(it->second);
+                frames.erase(it);
+                break;
+            }
+        }
+    }
+}
+
+void maximize_window(Display* dpy, Window client) {
+    int sw = DisplayWidth(dpy, DefaultScreen(dpy));
+    int sh = DisplayHeight(dpy, DefaultScreen(dpy));
+    
+    for (auto const& [frame, win] : frames) {
+        if (win == client) {
+            // Ресайзим фрейм и клиент под размер экрана минус панель
+            XMoveResizeWindow(dpy, frame, 0, 0, sw, sh - 40);
+            XMoveResizeWindow(dpy, win, 4, 32, sw - 8, sh - 40 - 36);
+            XMapRaised(dpy, frame);
+            XMapRaised(dpy, win);
+            break;
+        }
+    }
+}
+
+void minimize_window(Display* dpy, Window client) {
+    // Просто прячем клиентское окно. Фрейм тоже можно спрятать.
+    for (auto const& [frame, win] : frames) {
+        if (win == client) {
+            XUnmapWindow(dpy, frame);
+            break;
+        }
+    }
+}

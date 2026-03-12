@@ -1,0 +1,1 @@
+/usr/bin/c++ CMakeFiles/yutani.dir/main.cpp.o CMakeFiles/yutani.dir/wm.cpp.o CMakeFiles/yutani.dir/taskbar.cpp.o CMakeFiles/yutani.dir/hotkeys.cpp.o -o yutani  -lX11 

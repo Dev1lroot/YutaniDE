@@ -1,0 +1,3 @@
+/home/dev1lroot/Desktop/YutaniDE/build/CMakeFiles/yutani.dir
+/home/dev1lroot/Desktop/YutaniDE/build/CMakeFiles/edit_cache.dir
+/home/dev1lroot/Desktop/YutaniDE/build/CMakeFiles/rebuild_cache.dir
