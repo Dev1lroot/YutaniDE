@@ -22,6 +22,27 @@ void init_taskbar(Display* dpy, Window root) {
     XMapRaised(dpy, bar_win);
 }
 
+void focus_window(Display* dpy, Window client) {
+    if (client == None) return;
+
+    Window root_ret, parent_ret, *children_ret;
+    unsigned int nchildren_ret;
+
+    // Поднимаем иерархию: ищем фрейм (родителя клиента)
+    if (XQueryTree(dpy, client, &root_ret, &parent_ret, &children_ret, &nchildren_ret)) {
+        if (children_ret) XFree(children_ret);
+
+        // Если у окна есть родитель, и это не root — значит это наш декоративный фрейм
+        if (parent_ret != root_ret && parent_ret != None) {
+            XMapRaised(dpy, parent_ret); // Разворачивает фрейм и поднимает его в стеке
+        }
+    }
+
+    // Показываем само клиентское окно и даем ему фокус
+    XMapRaised(dpy, client);
+    XSetInputFocus(dpy, client, RevertToParent, CurrentTime);
+}
+
 void handle_taskbar_click(Display* dpy, XEvent& ev) {
     // Проверяем, что клик был именно по окну панели
     if (ev.type != ButtonPress || ev.xbutton.window != bar_win) return;
@@ -35,19 +56,7 @@ void handle_taskbar_click(Display* dpy, XEvent& ev) {
             current_idx = i;
             Window win_to_restore = tasks[i].win;
 
-            // Находим фрейм (родителя) этого окна, чтобы восстановить декорации
-            Window root_ret, parent_ret, *children_ret;
-            unsigned int nchildren_ret;
-            if (XQueryTree(dpy, win_to_restore, &root_ret, &parent_ret, &children_ret, &nchildren_ret)) {
-                // Если родитель не Root, значит это наш фрейм
-                if (parent_ret != root_ret) {
-                    XMapRaised(dpy, parent_ret);
-                }
-                if (children_ret) XFree(children_ret);
-            }
-
-            XMapRaised(dpy, win_to_restore);
-            XSetInputFocus(dpy, win_to_restore, RevertToParent, CurrentTime);
+            focus_window(dpy,win_to_restore);
             draw_taskbar(dpy); // Перерисовываем, так как фокус сменился
             break;
         }
@@ -67,15 +76,13 @@ void remove_task(Window win) {
 void focus_next(Display* dpy) {
     if (tasks.empty()) return;
     current_idx = (current_idx + 1) % tasks.size();
-    XSetInputFocus(dpy, tasks[current_idx].win, RevertToParent, CurrentTime);
-    XRaiseWindow(dpy, tasks[current_idx].win);
+    focus_window(dpy,tasks[current_idx].win);
 }
 
 void focus_prev(Display* dpy) {
     if (tasks.empty()) return;
     current_idx = (current_idx - 1 + tasks.size()) % tasks.size();
-    XSetInputFocus(dpy, tasks[current_idx].win, RevertToParent, CurrentTime);
-    XRaiseWindow(dpy, tasks[current_idx].win);
+    focus_window(dpy,tasks[current_idx].win);
 }
 
 Window get_current_focus_win() {
