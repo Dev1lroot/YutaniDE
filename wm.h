@@ -18,6 +18,9 @@ void handle_wm_events(Display* dpy, XEvent& ev);
 void maximize_window(Display* dpy, Window client);
 void minimize_window(Display* dpy, Window client);
 
+// Restore a minimized window (remaps frame + all transient children, updates focus).
+void restore_window(Display* dpy, Window client);
+
 // Window classification helpers
 bool is_main_window(Display* dpy, Window win);
 bool is_ignored_window(Display* dpy, Window win);

@@ -21,6 +21,10 @@ void handle_taskbar_event(Display* dpy, XEvent& ev);
 void add_task(Window win, const char* name);
 void remove_task(Window win);
 
+// Sync the highlighted taskbar item to match the given client window.
+// Call whenever focus changes outside of the taskbar itself.
+void set_current_task(Window win);
+
 // Navigation and focus
 void focus_next(Display* dpy);
 void focus_prev(Display* dpy);

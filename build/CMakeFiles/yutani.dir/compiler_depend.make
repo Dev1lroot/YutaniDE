@@ -356,6 +356,7 @@ CMakeFiles/yutani.dir/main.cpp.o: /home/dev1lroot/Desktop/YutaniDE/main.cpp \
 
 CMakeFiles/yutani.dir/taskbar.cpp.o: /home/dev1lroot/Desktop/YutaniDE/taskbar.cpp \
   /home/dev1lroot/Desktop/YutaniDE/taskbar.h \
+  /home/dev1lroot/Desktop/YutaniDE/wm.h \
   /usr/include/X11/X.h \
   /usr/include/X11/Xfuncproto.h \
   /usr/include/X11/Xlib.h \

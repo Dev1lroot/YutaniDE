@@ -1,4 +1,5 @@
 #include "taskbar.h"
+#include "wm.h"
 #include <X11/Xutil.h>
 #include <algorithm>
 
@@ -24,18 +25,7 @@ void init_taskbar(Display* dpy, Window root) {
 
 static void focus_window(Display* dpy, Window client) {
     if (client == None) return;
-
-    Window root_ret, parent_ret, *children_ret;
-    unsigned int nchildren_ret;
-
-    if (XQueryTree(dpy, client, &root_ret, &parent_ret, &children_ret, &nchildren_ret)) {
-        if (children_ret) XFree(children_ret);
-        if (parent_ret != root_ret && parent_ret != None)
-            XMapRaised(dpy, parent_ret);
-    }
-
-    XMapRaised(dpy, client);
-    XSetInputFocus(dpy, client, RevertToParent, CurrentTime);
+    restore_window(dpy, client);
 }
 
 void handle_taskbar_event(Display* dpy, XEvent& ev) {
@@ -102,6 +92,16 @@ Window get_window_at(int click_x) {
             return tasks[i].win;
     }
     return None;
+}
+
+void set_current_task(Window win)
+{
+    for (int i = 0; i < (int)tasks.size(); ++i) {
+        if (tasks[i].win == win) {
+            current_idx = i;
+            return;
+        }
+    }
 }
 
 void draw_taskbar(Display* dpy)

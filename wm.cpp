@@ -37,7 +37,8 @@ static bool window_alive(Display* dpy, Window win)
 //  WM state
 // ─────────────────────────────────────────────
 static std::map<Window, Window> frames;       // frame → client
-static Window             active_frame = None;
+static Window             focused_frame = None; // currently focused, for draw highlighting
+static Window             drag_frame    = None; // frame whose titlebar is being dragged/resized
 static XButtonEvent       start_mouse;
 static XWindowAttributes  start_attrs;
 bool win_pressed = false;
@@ -315,7 +316,7 @@ void draw_frame(Display* dpy, Window frame)
     XSync(dpy, False);
     if (x_error_occurred) return;
 
-    bool is_active = (frame == active_frame);
+    bool is_active = (frame == focused_frame);
     unsigned long title_col  = is_active ? 0x525252 : 0x3C3C3C;
     unsigned long border_col = is_active ? 0x484848 : 0x333333;
 
@@ -512,11 +513,77 @@ void maximize_window(Display* dpy, Window client)
     }
 }
 
+// Returns true if candidate_client is a transient-for child of parent_client.
+// Checks WM_TRANSIENT_FOR (ICCCM) and _NET_WM_TRANSIENT_FOR (EWMH), and also
+// accepts the frame XID as a match target (GTK may store the frame, not the client).
+static bool is_transient_for(Display* dpy, Window candidate_client,
+                              Window parent_client, Window parent_frame)
+{
+    // ICCCM hint
+    Window tf = None;
+    x_error_occurred = false;
+    XGetTransientForHint(dpy, candidate_client, &tf);
+    XSync(dpy, False);
+    if (!x_error_occurred && (tf == parent_client || tf == parent_frame))
+        return true;
+
+    // EWMH hint (_NET_WM_TRANSIENT_FOR)
+    Atom atom = XInternAtom(dpy, "_NET_WM_TRANSIENT_FOR", False);
+    Atom actual_type; int actual_format;
+    unsigned long nitems, bytes_after;
+    unsigned char* prop = nullptr;
+    if (XGetWindowProperty(dpy, candidate_client, atom, 0, 1, False, XA_WINDOW,
+                           &actual_type, &actual_format, &nitems, &bytes_after,
+                           &prop) == Success && prop) {
+        Window net_tf = *(Window*)prop;
+        XFree(prop);
+        if (net_tf == parent_client || net_tf == parent_frame)
+            return true;
+    }
+    return false;
+}
+
 void minimize_window(Display* dpy, Window client)
 {
     Window frame = frame_of(client);
     if (frame == None) return;
     XUnmapWindow(dpy, frame);
+
+    // Also hide every window that is transient for this client.
+    for (auto const& [f, c] : frames) {
+        if (c == client) continue;
+        if (is_transient_for(dpy, c, client, frame))
+            XUnmapWindow(dpy, f);
+    }
+
+    if (focused_frame == frame) focused_frame = None;
+    if (drag_frame    == frame) drag_frame    = None;
+}
+
+void restore_window(Display* dpy, Window client)
+{
+    Window frame = frame_of(client);
+    if (frame == None) return;
+
+    XMapRaised(dpy, frame);
+    XMapRaised(dpy, client);
+    XSetInputFocus(dpy, client, RevertToPointerRoot, CurrentTime);
+
+    // Restore every window that is transient for this client.
+    for (auto const& [f, c] : frames) {
+        if (c == client) continue;
+        if (is_transient_for(dpy, c, client, frame)) {
+            XMapRaised(dpy, f);
+            XMapRaised(dpy, c);
+        }
+    }
+
+    // Update focused frame and redraw everything.
+    focused_frame = frame;
+    for (auto const& [f, _] : frames)
+        draw_frame(dpy, f);
+    set_current_task(client);
+    draw_taskbar(dpy);
 }
 
 // ─────────────────────────────────────────────
@@ -575,14 +642,14 @@ void handle_wm_events(Display* dpy, XEvent& ev)
         }
 
         // ── Focus this frame ──────────────────────────────────────────────
-        Window old_active = active_frame;
-        if (active_frame != frame) {
-            active_frame = frame;
+        if (focused_frame != frame) {
+            focused_frame = frame;
             XRaiseWindow(dpy, frame);
             XSetInputFocus(dpy, client, RevertToPointerRoot, CurrentTime);
-            draw_frame(dpy, frame);
-            if (old_active != None && frames.count(old_active))
-                draw_frame(dpy, old_active);
+            for (auto const& [f, _] : frames)
+                draw_frame(dpy, f);
+            set_current_task(client);
+            draw_taskbar(dpy);
         } else {
             XRaiseWindow(dpy, frame);
         }
@@ -619,7 +686,6 @@ void handle_wm_events(Display* dpy, XEvent& ev)
                     }
                     draw_taskbar(dpy);
                 }
-                active_frame = None;
                 XAllowEvents(dpy, AsyncPointer, CurrentTime);
                 return;
             }
@@ -627,7 +693,6 @@ void handle_wm_events(Display* dpy, XEvent& ev)
             // Maximize
             if (cx >= attrs.width - 52 && cx <= attrs.width - 32) {
                 maximize_window(dpy, client);
-                active_frame = None;
                 XAllowEvents(dpy, AsyncPointer, CurrentTime);
                 return;
             }
@@ -635,7 +700,6 @@ void handle_wm_events(Display* dpy, XEvent& ev)
             // Minimize
             if (cx >= attrs.width - 78 && cx <= attrs.width - 58) {
                 minimize_window(dpy, client);
-                active_frame = None;
                 XAllowEvents(dpy, AsyncPointer, CurrentTime);
                 return;
             }
@@ -654,18 +718,18 @@ void handle_wm_events(Display* dpy, XEvent& ev)
 
         if (!in_titlebar && !win_pressed) {
             // Plain click on client content — just focus, pass click through.
-            active_frame = None;
             XAllowEvents(dpy, ReplayPointer, CurrentTime);
             return;
         }
 
-        // ── Start drag ────────────────────────────────────────────────────
+        // ── Start drag — cursor was pressed on the titlebar (or Win+resize) ─
+        drag_frame = frame;
         start_mouse = ev.xbutton;
         x_error_occurred = false;
         XGetWindowAttributes(dpy, frame, &start_attrs);
         XSync(dpy, False);
         if (x_error_occurred) {
-            active_frame = None;
+            drag_frame = None;
             XAllowEvents(dpy, AsyncPointer, CurrentTime);
             return;
         }
@@ -684,7 +748,7 @@ void handle_wm_events(Display* dpy, XEvent& ev)
     else if (ev.type == MotionNotify)
     {
         // ── Hover cursor hints (no drag in progress) ──────────────────────
-        if (active_frame == None && frames.count(ev.xmotion.window)
+        if (drag_frame == None && frames.count(ev.xmotion.window)
             && cursor_normal != None)
         {
             Window f = ev.xmotion.window;
@@ -703,12 +767,12 @@ void handle_wm_events(Display* dpy, XEvent& ev)
             }
         }
 
-        if (active_frame == None) return;
+        if (drag_frame == None) return;
 
         // ── Drag in progress ──────────────────────────────────────────────
-        if (!window_alive(dpy, active_frame)) {
+        if (!window_alive(dpy, drag_frame)) {
             hide_tile_overlay(dpy);
-            active_frame = None;
+            drag_frame = None;
             return;
         }
 
@@ -760,19 +824,25 @@ void handle_wm_events(Display* dpy, XEvent& ev)
                 default: break;
             }
 
-            XMoveResizeWindow(dpy, active_frame, nx, ny, nw, nh);
-            if (frames.count(active_frame))
-                XMoveResizeWindow(dpy, frames[active_frame], 4, 32, nw - 8, nh - 40);
+            XMoveResizeWindow(dpy, drag_frame, nx, ny, nw, nh);
+            if (frames.count(drag_frame))
+                XMoveResizeWindow(dpy, frames[drag_frame], 4, 32, nw - 8, nh - 40);
 
         } else {
-            // Move — clamp so titlebar always stays on-screen
+            // Move — deactivate maximized state the moment the window actually moves
+            if (dx != 0 || dy != 0) {
+                if (is_maximized.count(drag_frame) && is_maximized[drag_frame])
+                    is_maximized[drag_frame] = false;
+            }
+
+            // Clamp so titlebar always stays on-screen
             int sw = DisplayWidth(dpy,  DefaultScreen(dpy));
             int sh = DisplayHeight(dpy, DefaultScreen(dpy));
 
             int nx = start_attrs.x + dx;
             int ny = std::max(0, start_attrs.y + dy);   // never above top edge
 
-            XMoveWindow(dpy, active_frame, nx, ny);
+            XMoveWindow(dpy, drag_frame, nx, ny);
 
             TileZone zone = detect_zone(ev.xmotion.x_root, ev.xmotion.y_root, sw, sh);
 
@@ -791,15 +861,14 @@ void handle_wm_events(Display* dpy, XEvent& ev)
     // ── ButtonRelease ────────────────────────────────────────────────────────
     else if (ev.type == ButtonRelease)
     {
-        if (active_frame != None && current_zone != ZONE_NONE)
-            apply_tile(dpy, active_frame, current_zone);
+        if (drag_frame != None && current_zone != ZONE_NONE)
+            apply_tile(dpy, drag_frame, current_zone);
         hide_tile_overlay(dpy);
-        // Restore normal cursor on whichever frame was being dragged
-        if (active_frame != None && cursor_normal != None)
-            XDefineCursor(dpy, active_frame, cursor_normal);
+        if (drag_frame != None && cursor_normal != None)
+            XDefineCursor(dpy, drag_frame, cursor_normal);
         is_resize  = false;
         resize_dir = RD_NONE;
-        active_frame = None;
+        drag_frame = None;
     }
 
     // ── UnmapNotify ─────────────────────────────────────────────────────────
@@ -827,7 +896,8 @@ void handle_wm_events(Display* dpy, XEvent& ev)
             saved_geometries.erase(it->first);
             is_maximized.erase(it->first);
             frames.erase(it);
-            if (active_frame == w) active_frame = None;
+            if (focused_frame == w) focused_frame = None;
+            if (drag_frame    == w) drag_frame    = None;
             return;
         }
 
@@ -839,7 +909,8 @@ void handle_wm_events(Display* dpy, XEvent& ev)
                 XDestroyWindow(dpy, frame);
                 saved_geometries.erase(frame);
                 is_maximized.erase(frame);
-                if (active_frame == frame) active_frame = None;
+                if (focused_frame == frame) focused_frame = None;
+                if (drag_frame    == frame) drag_frame    = None;
                 frames.erase(fit);
                 break;
             }
@@ -904,6 +975,11 @@ void handle_wm_events(Display* dpy, XEvent& ev)
             if (cr.value_mask & CWWidth)  fw = cr.width  + 8;
             if (cr.value_mask & CWHeight) fh = cr.height + 40;
 
+            // Force off-screen windows back onto the visible area and remap.
+            bool was_offscreen = (fx < 0 || fy < 0);
+            fx = std::max(0, fx);
+            fy = std::max(0, fy);
+
             // Clamp to usable area; oversized → maximize.
             bool now_oversized = (fw - 8 > max_cw) || (fh - 40 > max_ch);
             if (now_oversized) {
@@ -918,6 +994,12 @@ void handle_wm_events(Display* dpy, XEvent& ev)
             int cw = fw - 8, ch = fh - 40;
             XMoveResizeWindow(dpy, frame,     fx,  fy, fw,  fh);
             XMoveResizeWindow(dpy, cr.window,  4,  32, cw,  ch);
+
+            // If the window was off-screen, force it back into view.
+            if (was_offscreen) {
+                XMapRaised(dpy, frame);
+                XMapRaised(dpy, cr.window);
+            }
 
             // ICCCM synthetic ConfigureNotify with root-relative position.
             XEvent cfg{};
