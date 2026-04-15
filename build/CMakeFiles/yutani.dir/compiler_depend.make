@@ -566,6 +566,7 @@ CMakeFiles/yutani.dir/wm.cpp.o: /home/dev1lroot/Desktop/YutaniDE/wm.cpp \
   /home/dev1lroot/Desktop/YutaniDE/taskbar.h \
   /home/dev1lroot/Desktop/YutaniDE/wm.h \
   /usr/include/X11/X.h \
+  /usr/include/X11/Xatom.h \
   /usr/include/X11/Xfuncproto.h \
   /usr/include/X11/Xlib.h \
   /usr/include/X11/Xosdefs.h \
@@ -742,6 +743,8 @@ CMakeFiles/yutani.dir/wm.cpp.o: /home/dev1lroot/Desktop/YutaniDE/wm.cpp \
 /usr/include/c++/13/bits/node_handle.h:
 
 /usr/include/c++/13/bits/erase_if.h:
+
+/usr/include/X11/Xatom.h:
 
 /usr/include/c++/13/pstl/glue_algorithm_defs.h:
 

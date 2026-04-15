@@ -104,11 +104,16 @@ Window get_window_at(int click_x) {
     return None;
 }
 
-void draw_taskbar(Display* dpy) {
-    if (tasks.empty()) return;
-
+void draw_taskbar(Display* dpy)
+{
+    // Очистка панели
     GC gc = DefaultGC(dpy, DefaultScreen(dpy));
     XClearWindow(dpy, bar_win);
+
+    // TODO: рендер часов и индикаторов
+
+    // Скип остального рендера (т.к. там задачи)
+    if (tasks.empty()) return;
 
     int centerX = screen_w / 2;
     

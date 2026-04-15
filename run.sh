@@ -1,11 +1,11 @@
 #!/bin/bash
-
 # --- НАСТРОЙКИ ---
 TARGET_DISPLAY="99"
 WM_BIN="./yutani"
 SESSION_CONF=".yutani_session"
 LOCK_FILE="/tmp/.X$TARGET_DISPLAY-lock"
 SOCKET_FILE="/tmp/.X11-unix/X$TARGET_DISPLAY"
+
 export QT_QPA_PLATFORMTHEME=qt5ct
 export EDITOR=nano
 
@@ -15,7 +15,7 @@ echo "=== Yutani DE Launcher ==="
 if [ ! -d "build" ]; then mkdir build; fi
 cd build
 cmake .. > /dev/null
-make -j$(nproc) > /dev/null
+make -j$(nproc)
 if [ $? -ne 0 ]; then
     echo "Ошибка компиляции! Проверь код."
     exit 1
@@ -26,7 +26,7 @@ cd ..
 # 2. Очистка "трупов" X-сервера
 if [ -f "$LOCK_FILE" ]; then
     LPID=$(cat "$LOCK_FILE" | tr -d '[:space:]')
-    if ! ps -p "$LPID" > /dev/null; then
+    if ! ps -p "$LPID" > /dev/null 2>&1; then
         echo "Чистим старый lock-файл (процесс $LPID мертв)..."
         sudo rm -f "$LOCK_FILE" "$SOCKET_FILE"
     else
@@ -35,17 +35,34 @@ if [ -f "$LOCK_FILE" ]; then
     fi
 fi
 
-# 3. Подготовка сессии (тестовые программы)
+# 3. Подготовка сессии
 cat <<EOF > "$SESSION_CONF"
 #!/bin/bash
 export DISPLAY=":$TARGET_DISPLAY"
-# Эти программы запустятся сразу после старта X-сервера
+
+# GIMP через flatpak нужен правильный DPI — прокидываем явно
+export GDK_DPI_SCALE=1
+export GDK_SCALE=1
+
+# Запускаем простые приложения сразу
 xterm -geometry 80x24+50+50 &
 xcalc -geometry +400+50 &
-flatpak run org.gimp.GIMP &
-firefox &
-# Запускаем сам WM (основной процесс сессии)
-$WM_BIN
+xclock -geometry +400+50 &
+thunar -geometry +400+500 &
+
+# Запускаем WM в фоне, ждём пока он захватит SubstructureRedirect
+$WM_BIN &
+WM_PID=\$!
+
+# Даём WM время инициализироваться перед запуском тяжёлых приложений
+sleep 1
+
+# GIMP запускаем после WM — иначе он стартует без менеджера окон
+# и падает в SEGFAULT пытаясь получить геометрию дисплея
+# flatpak run org.gimp.GIMP &
+
+# Ждём завершения WM (он и есть основной процесс сессии)
+wait \$WM_PID
 EOF
 chmod +x "$SESSION_CONF"
 
@@ -61,22 +78,28 @@ else
         exit 1
     fi
 
-    # Запускаем сервер Xephyr в фоне
-    Xephyr -br -ac -noreset -screen 1920x1080 ":$TARGET_DISPLAY" &
+    # -dpi 96 обязателен — без него GIMP получает 0 DPI и падает в SEGFAULT
+    Xephyr -br -ac -noreset -screen 1920x1080 -dpi 96 ":$TARGET_DISPLAY" &
     XE_PID=$!
 
-    # Ждем, пока сервер создаст сокет
-    while [ ! -S "$SOCKET_FILE" ]; do 
-        sleep 0.2
+    # Ждём сокет (таймаут 10 секунд)
+    WAITED=0
+    while [ ! -S "$SOCKET_FILE" ]; do
+        sleep 0.5
+        WAITED=$((WAITED + 1))
+        if [ $WAITED -ge 20 ]; then
+            echo "Ошибка: Xephyr не запустился за 10 секунд"
+            kill $XE_PID 2>/dev/null
+            rm "$SESSION_CONF"
+            exit 1
+        fi
     done
 
-    # Прокидываем дисплей и запускаем сессию
     DISPLAY=":$TARGET_DISPLAY" "./$SESSION_CONF"
-    
-    # После выхода из WM убиваем Xephyr
+
     kill $XE_PID 2>/dev/null
 fi
 
 # 5. Уборка
-rm "$SESSION_CONF"
+rm -f "$SESSION_CONF"
 echo "Сессия завершена."

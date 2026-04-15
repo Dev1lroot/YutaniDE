@@ -12,5 +12,7 @@ void minimize_window(Display* dpy, Window client);
 
 // Вспомогательная для проверки нажата ли клавиша Win
 bool is_win_pressed(Display* dpy);
+bool is_main_window(Display* dpy, Window client);
+bool is_ignored_window(Display* dpy, Window win);
 
 #endif

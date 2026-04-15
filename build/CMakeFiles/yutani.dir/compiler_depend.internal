@@ -570,6 +570,7 @@ CMakeFiles/yutani.dir/wm.cpp.o
  /home/dev1lroot/Desktop/YutaniDE/taskbar.h
  /home/dev1lroot/Desktop/YutaniDE/wm.h
  /usr/include/X11/X.h
+ /usr/include/X11/Xatom.h
  /usr/include/X11/Xfuncproto.h
  /usr/include/X11/Xlib.h
  /usr/include/X11/Xosdefs.h
