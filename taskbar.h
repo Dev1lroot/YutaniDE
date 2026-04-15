@@ -10,23 +10,26 @@ struct AppTask {
     std::string name;
 };
 
-// Инициализация и системные вызовы
+// Initialisation
 void init_taskbar(Display* dpy, Window root);
-void handle_taskbar_click(Display* dpy, XEvent& ev); // Обработка нажатий на панель
 
-// Управление задачами
+// Dispatches Expose redraws and button-press clicks for the taskbar window.
+// Call from the main event loop for every XEvent.
+void handle_taskbar_event(Display* dpy, XEvent& ev);
+
+// Task list management
 void add_task(Window win, const char* name);
 void remove_task(Window win);
 
-// Навигация и фокус
+// Navigation and focus
 void focus_next(Display* dpy);
 void focus_prev(Display* dpy);
 Window get_current_focus_win();
 
-// Вспомогательные функции для координат
-Window get_window_at(int click_x); // Определение окна под курсором
+// Returns the client Window under click_x, or None. Pure lookup — no side effects.
+Window get_window_at(int click_x);
 
-// Рендеринг
+// Redraw the taskbar and ensure it stays on top
 void draw_taskbar(Display* dpy);
 
 #endif

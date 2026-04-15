@@ -8,9 +8,19 @@
 #include <cstdio>
 
 // ─────────────────────────────────────────────
-//  Глобальный обработчик ошибок X11
+//  X11 error state
 // ─────────────────────────────────────────────
 bool x_error_occurred = false;
+
+int x_error_handler(Display* dpy, XErrorEvent* ev)
+{
+    char buf[256];
+    XGetErrorText(dpy, ev->error_code, buf, sizeof(buf));
+    fprintf(stderr, "[X11 ERROR] opcode=%d  error=%s  id=0x%lx\n",
+            ev->request_code, buf, ev->resourceid);
+    x_error_occurred = true;
+    return 0;
+}
 
 // Проверяет, жив ли X-window прямо сейчас.
 // XSync сбрасывает буфер — ошибка приходит сразу, а не «где-то потом».
@@ -250,9 +260,10 @@ void frame_window(Display* dpy, Window win)
         return;
     }
 
-    // Показываем
+    // Show and focus
     XMapWindow(dpy, frame);
     XMapWindow(dpy, win);
+    XSetInputFocus(dpy, win, RevertToPointerRoot, CurrentTime);
 
     frames[frame] = win;
 
@@ -268,6 +279,7 @@ void frame_window(Display* dpy, Window win)
         } else {
             add_task(win, "Unknown App");
         }
+        draw_taskbar(dpy);
     }
 }
 
@@ -506,12 +518,16 @@ void handle_wm_events(Display* dpy, XEvent& ev)
         Window frame = frame_of(cr.window);
 
         if (frame != None && window_alive(dpy, frame)) {
-            // Обновляем размер фрейма пропорционально запросу клиента
             if (cr.value_mask & (CWWidth | CWHeight)) {
-                int nw = (cr.value_mask & CWWidth)  ? cr.width  + 8  : 0;
-                int nh = (cr.value_mask & CWHeight) ? cr.height + 40 : 0;
-                if (nw > 0 && nh > 0)
+                x_error_occurred = false;
+                XWindowAttributes fa{};
+                XGetWindowAttributes(dpy, frame, &fa);
+                XSync(dpy, False);
+                if (!x_error_occurred) {
+                    int nw = (cr.value_mask & CWWidth)  ? cr.width  + 8  : fa.width;
+                    int nh = (cr.value_mask & CWHeight) ? cr.height + 40 : fa.height;
                     XResizeWindow(dpy, frame, nw, nh);
+                }
             }
         }
 
