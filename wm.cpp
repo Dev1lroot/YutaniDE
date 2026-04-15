@@ -660,25 +660,31 @@ void handle_wm_events(Display* dpy, XEvent& ev)
         Window frame = frame_of(cr.window);
 
         if (frame != None && window_alive(dpy, frame)) {
-            // If the window is already maximized, ignore size requests entirely —
-            // apps like GIMP keep re-requesting their preferred (huge) size.
+            // Framed window: we own the geometry — never let the client
+            // reposition/resize itself directly, as it is reparented and its
+            // X/Y are frame-local, not root-local.
+
+            // Maximized windows ignore all size/position requests; just echo
+            // the current size back so the app stops asking.
             if (is_maximized.count(frame) && is_maximized[frame]) {
-                // Still need to tell the client what size it actually has.
-                XWindowAttributes fa{};
+                XWindowAttributes ca{};
                 x_error_occurred = false;
-                XGetWindowAttributes(dpy, cr.window, &fa);
+                XGetWindowAttributes(dpy, cr.window, &ca);
                 XSync(dpy, False);
                 if (!x_error_occurred) {
+                    XWindowAttributes fa{};
+                    XGetWindowAttributes(dpy, frame, &fa);
+                    XSync(dpy, False);
                     XEvent cfg{};
                     cfg.xconfigure.type              = ConfigureNotify;
                     cfg.xconfigure.send_event        = True;
                     cfg.xconfigure.display           = dpy;
                     cfg.xconfigure.event             = cr.window;
                     cfg.xconfigure.window            = cr.window;
-                    cfg.xconfigure.x                 = 4;
-                    cfg.xconfigure.y                 = 32;
-                    cfg.xconfigure.width             = fa.width;
-                    cfg.xconfigure.height            = fa.height;
+                    cfg.xconfigure.x                 = fa.x + 4;
+                    cfg.xconfigure.y                 = fa.y + 32;
+                    cfg.xconfigure.width             = ca.width;
+                    cfg.xconfigure.height            = ca.height;
                     cfg.xconfigure.border_width      = 0;
                     cfg.xconfigure.above             = None;
                     cfg.xconfigure.override_redirect = False;
@@ -687,35 +693,58 @@ void handle_wm_events(Display* dpy, XEvent& ev)
                 return;
             }
 
-            if (cr.value_mask & (CWWidth | CWHeight)) {
-                x_error_occurred = false;
-                XWindowAttributes fa{};
-                XGetWindowAttributes(dpy, frame, &fa);
-                XSync(dpy, False);
-                if (!x_error_occurred) {
-                    int sw = DisplayWidth(dpy,  DefaultScreen(dpy));
-                    int sh = DisplayHeight(dpy, DefaultScreen(dpy));
-                    const int max_cw = sw - 8;
-                    const int max_ch = sh - BAR_H - 40;
+            int sw = DisplayWidth(dpy,  DefaultScreen(dpy));
+            int sh = DisplayHeight(dpy, DefaultScreen(dpy));
+            const int max_cw = sw - 8;
+            const int max_ch = sh - BAR_H - 40;
 
-                    int nw = (cr.value_mask & CWWidth)  ? cr.width  + 8  : fa.width;
-                    int nh = (cr.value_mask & CWHeight) ? cr.height + 40 : fa.height;
+            x_error_occurred = false;
+            XWindowAttributes fa{};
+            XGetWindowAttributes(dpy, frame, &fa);
+            XSync(dpy, False);
+            if (x_error_occurred) return;
 
-                    // Cap to usable area; if it hits the cap, maximize instead.
-                    bool now_oversized = (nw - 8 > max_cw) || (nh - 40 > max_ch);
-                    if (now_oversized) {
-                        maximize_window(dpy, cr.window);
-                        saved_geometries[frame] = {
-                            (sw - 800) / 2, (sh - 640) / 2, 808, 640
-                        };
-                        return;
-                    }
+            // Compute new frame geometry, defaulting to current values.
+            int fx = fa.x, fy = fa.y, fw = fa.width, fh = fa.height;
+            if (cr.value_mask & CWX)      fx = cr.x - 4;
+            if (cr.value_mask & CWY)      fy = cr.y - 32;
+            if (cr.value_mask & CWWidth)  fw = cr.width  + 8;
+            if (cr.value_mask & CWHeight) fh = cr.height + 40;
 
-                    XResizeWindow(dpy, frame, nw, nh);
-                }
+            // Clamp to usable area; oversized → maximize.
+            bool now_oversized = (fw - 8 > max_cw) || (fh - 40 > max_ch);
+            if (now_oversized) {
+                maximize_window(dpy, cr.window);
+                saved_geometries[frame] = {
+                    (sw - 800) / 2, (sh - 640) / 2, 808, 640
+                };
+                return;
             }
+
+            // Move/resize the frame; keep client pinned at (4,32) inside it.
+            int cw = fw - 8, ch = fh - 40;
+            XMoveResizeWindow(dpy, frame,     fx,  fy, fw,  fh);
+            XMoveResizeWindow(dpy, cr.window,  4,  32, cw,  ch);
+
+            // ICCCM synthetic ConfigureNotify with root-relative position.
+            XEvent cfg{};
+            cfg.xconfigure.type              = ConfigureNotify;
+            cfg.xconfigure.send_event        = True;
+            cfg.xconfigure.display           = dpy;
+            cfg.xconfigure.event             = cr.window;
+            cfg.xconfigure.window            = cr.window;
+            cfg.xconfigure.x                 = fx + 4;
+            cfg.xconfigure.y                 = fy + 32;
+            cfg.xconfigure.width             = cw;
+            cfg.xconfigure.height            = ch;
+            cfg.xconfigure.border_width      = 0;
+            cfg.xconfigure.above             = None;
+            cfg.xconfigure.override_redirect = False;
+            XSendEvent(dpy, cr.window, False, StructureNotifyMask, &cfg);
+            return;
         }
 
+        // Unframed window (override_redirect, dock, etc.) — pass through as-is.
         XWindowChanges wc{};
         wc.x            = cr.x;
         wc.y            = cr.y;
