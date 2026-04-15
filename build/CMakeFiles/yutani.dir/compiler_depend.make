@@ -524,6 +524,7 @@ CMakeFiles/yutani.dir/wm.cpp.o: /home/dev1lroot/Desktop/YutaniDE/wm.cpp \
   /usr/include/X11/Xlib.h \
   /usr/include/X11/Xosdefs.h \
   /usr/include/X11/Xutil.h \
+  /usr/include/X11/cursorfont.h \
   /usr/include/X11/keysym.h \
   /usr/include/X11/keysymdef.h \
   /usr/include/alloca.h \
@@ -984,6 +985,8 @@ CMakeFiles/yutani.dir/wm.cpp.o: /home/dev1lroot/Desktop/YutaniDE/wm.cpp \
 /usr/include/c++/13/bits/stl_map.h:
 
 /usr/include/c++/13/bits/stl_uninitialized.h:
+
+/usr/include/X11/cursorfont.h:
 
 /usr/include/c++/13/bits/stl_vector.h:
 

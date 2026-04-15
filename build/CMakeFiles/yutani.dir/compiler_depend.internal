@@ -528,6 +528,7 @@ CMakeFiles/yutani.dir/wm.cpp.o
  /usr/include/X11/Xlib.h
  /usr/include/X11/Xosdefs.h
  /usr/include/X11/Xutil.h
+ /usr/include/X11/cursorfont.h
  /usr/include/X11/keysym.h
  /usr/include/X11/keysymdef.h
  /usr/include/alloca.h

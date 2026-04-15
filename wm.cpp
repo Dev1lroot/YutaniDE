@@ -2,6 +2,7 @@
 #include "taskbar.h"
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
+#include <X11/cursorfont.h>
 #include <map>
 #include <cstring>
 #include <algorithm>
@@ -49,11 +50,45 @@ static const int BTN_SIZE = 20;
 static const int BTN_Y    = 6;
 static const int BAR_H    = 40;
 
+// ── Resize state ─────────────────────────────
+enum ResizeDir { RD_NONE=0, RD_N, RD_NE, RD_E, RD_SE, RD_S, RD_SW, RD_W, RD_NW };
+static ResizeDir resize_dir = RD_NONE;
+static bool      is_resize  = false;
+
+// ── Cursors ───────────────────────────────────
+static Cursor cursor_normal      = None;
+static Cursor cursor_move        = None;
+static Cursor cursor_resize[9]   = {};   // indexed by ResizeDir (1..8)
+
 static Window frame_of(Window client)
 {
     for (auto const& [f, w] : frames)
         if (w == client) return f;
     return None;
+}
+
+// Returns the resize direction for cursor position (cx,cy) inside a frame of
+// size (fw,fh).  The invisible resize zone is the outermost 16 px on every side.
+static ResizeDir detect_resize_dir(int cx, int cy, int fw, int fh)
+{
+    const int Z = 16;
+    bool L = cx < Z,       R = cx >= fw - Z;
+    bool T = cy < Z,       B = cy >= fh - Z;
+    if (L && T) return RD_NW;
+    if (R && T) return RD_NE;
+    if (L && B) return RD_SW;
+    if (R && B) return RD_SE;
+    if (L)      return RD_W;
+    if (R)      return RD_E;
+    if (T)      return RD_N;
+    if (B)      return RD_S;
+    return RD_NONE;
+}
+
+static Cursor dir_cursor(ResizeDir d)
+{
+    if (d == RD_NONE || cursor_resize[d] == None) return cursor_normal;
+    return cursor_resize[d];
 }
 
 // ─────────────────────────────────────────────
@@ -118,6 +153,18 @@ void init_wm_overlay(Display* dpy)
     static const char data[] = { '\xAA', '\x55' };
     tile_stipple = XCreateBitmapFromData(
         dpy, DefaultRootWindow(dpy), data, 8, 2);
+
+    // Cursors
+    cursor_normal        = XCreateFontCursor(dpy, XC_left_ptr);
+    cursor_move          = XCreateFontCursor(dpy, XC_fleur);
+    cursor_resize[RD_N]  = XCreateFontCursor(dpy, XC_top_side);
+    cursor_resize[RD_NE] = XCreateFontCursor(dpy, XC_top_right_corner);
+    cursor_resize[RD_E]  = XCreateFontCursor(dpy, XC_right_side);
+    cursor_resize[RD_SE] = XCreateFontCursor(dpy, XC_bottom_right_corner);
+    cursor_resize[RD_S]  = XCreateFontCursor(dpy, XC_bottom_side);
+    cursor_resize[RD_SW] = XCreateFontCursor(dpy, XC_bottom_left_corner);
+    cursor_resize[RD_W]  = XCreateFontCursor(dpy, XC_left_side);
+    cursor_resize[RD_NW] = XCreateFontCursor(dpy, XC_top_left_corner);
 }
 
 static void repaint_overlay(Display* dpy, int w, int h)
@@ -268,15 +315,19 @@ void draw_frame(Display* dpy, Window frame)
     XSync(dpy, False);
     if (x_error_occurred) return;
 
-    XSetForeground(dpy, gc, 0x3C3C3C);
+    bool is_active = (frame == active_frame);
+    unsigned long title_col  = is_active ? 0x525252 : 0x3C3C3C;
+    unsigned long border_col = is_active ? 0x484848 : 0x333333;
+
+    // Title bar
+    XSetForeground(dpy, gc, title_col);
     XFillRectangle(dpy, frame, gc, 0, 0, attrs.width, 32);
 
-    if (win_pressed) {
-        XSetForeground(dpy, gc, 0x4A90E2);
-        XFillRectangle(dpy, frame, gc, 0, 32, 4, attrs.height - 32);
-        XFillRectangle(dpy, frame, gc, attrs.width - 4, 32, 4, attrs.height - 32);
-        XFillRectangle(dpy, frame, gc, 0, attrs.height - 4, attrs.width, 4);
-    }
+    // Side and bottom borders — repaint so active/inactive colour takes effect
+    XSetForeground(dpy, gc, border_col);
+    XFillRectangle(dpy, frame, gc, 0, 32, 4, attrs.height - 32);                 // left
+    XFillRectangle(dpy, frame, gc, attrs.width - 4, 32, 4, attrs.height - 32);   // right
+    XFillRectangle(dpy, frame, gc, 0, attrs.height - 8, attrs.width, 8);         // bottom
 
     // Buttons: close (red), maximize (green), minimize (yellow)
     XSetForeground(dpy, gc, 0xFF5F56);
@@ -334,16 +385,21 @@ void frame_window(Display* dpy, Window win)
     if (cw > max_cw) cw = max_cw;
     if (ch > max_ch) ch = max_ch;
 
+    // Clamp spawn position so no part of the frame starts off-screen.
+    int fw = cw + 8, fh = ch + 40;
+    int fx = std::max(0, std::min(attrs.x, sw - fw));
+    int fy = std::max(0, std::min(attrs.y, sh - BAR_H - fh));
+
     x_error_occurred = false;
     Window frame = XCreateSimpleWindow(
         dpy, DefaultRootWindow(dpy),
-        attrs.x, attrs.y,
-        cw + 8, ch + 40,
+        fx, fy,
+        fw, fh,
         0, 0, 0x2E2E2E);
     XSync(dpy, False);
     if (x_error_occurred || frame == None) return;
 
-    saved_geometries[frame] = {attrs.x, attrs.y, cw + 8, ch + 40};
+    saved_geometries[frame] = {fx, fy, fw, fh};
     is_maximized[frame] = false;
 
     XSelectInput(dpy, frame,
@@ -363,6 +419,14 @@ void frame_window(Display* dpy, Window win)
     XSync(dpy, False);
     if (x_error_occurred) { XDestroyWindow(dpy, frame); return; }
 
+    // Passive button grab on the frame: captures clicks anywhere in the frame
+    // subtree (including the client child) for click-to-focus.  GrabModeSync
+    // freezes the pointer until XAllowEvents is called in the ButtonPress handler.
+    XGrabButton(dpy, AnyButton, AnyModifier, frame, False,
+                ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+                GrabModeSync, GrabModeAsync, None,
+                cursor_normal != None ? cursor_normal : None);
+
     // ICCCM §4.1.5 — synthetic ConfigureNotify so the client knows its
     // root-relative position.  Without this, apps that place sub-windows
     // (tooltips, menus, popups) relative to their own origin will offset
@@ -374,8 +438,8 @@ void frame_window(Display* dpy, Window win)
         cfg.xconfigure.display           = dpy;
         cfg.xconfigure.event             = win;
         cfg.xconfigure.window            = win;
-        cfg.xconfigure.x                 = attrs.x + 4;    // root-relative
-        cfg.xconfigure.y                 = attrs.y + 32;
+        cfg.xconfigure.x                 = fx + 4;    // root-relative
+        cfg.xconfigure.y                 = fy + 32;
         cfg.xconfigure.width             = cw;
         cfg.xconfigure.height            = ch;
         cfg.xconfigure.border_width      = 0;
@@ -489,79 +553,159 @@ void handle_wm_events(Display* dpy, XEvent& ev)
     }
 
     // ── ButtonPress ─────────────────────────────────────────────────────────
+    // XGrabButton routes clicks on the client child here too (with Sync mode).
+    // We MUST call XAllowEvents on every path to unfreeze the pointer.
     else if (ev.type == ButtonPress && frames.count(ev.xbutton.window))
     {
         Window frame  = ev.xbutton.window;
         Window client = frames[frame];
 
-        if (!window_alive(dpy, frame)) return;
+        if (!window_alive(dpy, frame)) {
+            XAllowEvents(dpy, AsyncPointer, CurrentTime);
+            return;
+        }
 
         x_error_occurred = false;
         XWindowAttributes attrs{};
         XGetWindowAttributes(dpy, frame, &attrs);
         XSync(dpy, False);
-        if (x_error_occurred) return;
+        if (x_error_occurred) {
+            XAllowEvents(dpy, AsyncPointer, CurrentTime);
+            return;
+        }
 
-        int cx = ev.xbutton.x;
-        int cy = ev.xbutton.y;
+        // ── Focus this frame ──────────────────────────────────────────────
+        Window old_active = active_frame;
+        if (active_frame != frame) {
+            active_frame = frame;
+            XRaiseWindow(dpy, frame);
+            XSetInputFocus(dpy, client, RevertToPointerRoot, CurrentTime);
+            draw_frame(dpy, frame);
+            if (old_active != None && frames.count(old_active))
+                draw_frame(dpy, old_active);
+        } else {
+            XRaiseWindow(dpy, frame);
+        }
 
+        int cx = ev.xbutton.x, cy = ev.xbutton.y;
+
+        // ── Titlebar buttons ──────────────────────────────────────────────
         if (cy >= BTN_Y && cy <= BTN_Y + BTN_SIZE)
         {
             // Close
             if (cx >= attrs.width - 26 && cx <= attrs.width - 6)
             {
-                if (!window_alive(dpy, client)) return;
-                Atom wm_protocols     = XInternAtom(dpy, "WM_PROTOCOLS",     False);
-                Atom wm_delete_window = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
-                Atom* protocols = nullptr; int n = 0;
-                bool supports_delete = false;
-                if (XGetWMProtocols(dpy, client, &protocols, &n)) {
-                    for (int i = 0; i < n; i++)
-                        if (protocols[i] == wm_delete_window) supports_delete = true;
-                    XFree(protocols);
+                if (window_alive(dpy, client)) {
+                    Atom wm_protocols     = XInternAtom(dpy, "WM_PROTOCOLS",     False);
+                    Atom wm_delete_window = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
+                    Atom* protocols = nullptr; int n = 0;
+                    bool supports_delete = false;
+                    if (XGetWMProtocols(dpy, client, &protocols, &n)) {
+                        for (int i = 0; i < n; i++)
+                            if (protocols[i] == wm_delete_window) supports_delete = true;
+                        XFree(protocols);
+                    }
+                    if (supports_delete) {
+                        XEvent msg{};
+                        msg.xclient.type         = ClientMessage;
+                        msg.xclient.message_type = wm_protocols;
+                        msg.xclient.window       = client;
+                        msg.xclient.format       = 32;
+                        msg.xclient.data.l[0]    = wm_delete_window;
+                        msg.xclient.data.l[1]    = CurrentTime;
+                        XSendEvent(dpy, client, False, NoEventMask, &msg);
+                    } else {
+                        XKillClient(dpy, client);
+                    }
+                    draw_taskbar(dpy);
                 }
-                if (supports_delete) {
-                    XEvent msg{};
-                    msg.xclient.type         = ClientMessage;
-                    msg.xclient.message_type = wm_protocols;
-                    msg.xclient.window       = client;
-                    msg.xclient.format       = 32;
-                    msg.xclient.data.l[0]    = wm_delete_window;
-                    msg.xclient.data.l[1]    = CurrentTime;
-                    XSendEvent(dpy, client, False, NoEventMask, &msg);
-                } else {
-                    XKillClient(dpy, client);
-                }
-                draw_taskbar(dpy);
+                active_frame = None;
+                XAllowEvents(dpy, AsyncPointer, CurrentTime);
                 return;
             }
 
             // Maximize
             if (cx >= attrs.width - 52 && cx <= attrs.width - 32) {
                 maximize_window(dpy, client);
+                active_frame = None;
+                XAllowEvents(dpy, AsyncPointer, CurrentTime);
                 return;
             }
 
             // Minimize
             if (cx >= attrs.width - 78 && cx <= attrs.width - 58) {
                 minimize_window(dpy, client);
+                active_frame = None;
+                XAllowEvents(dpy, AsyncPointer, CurrentTime);
                 return;
             }
         }
 
-        // Start drag / resize
-        active_frame = frame;
-        x_error_occurred = false;
-        XGetWindowAttributes(dpy, active_frame, &start_attrs);
-        XSync(dpy, False);
-        if (x_error_occurred) { active_frame = None; return; }
+        // ── Determine drag type ───────────────────────────────────────────
+        bool in_titlebar = (cy < 32);
+        is_resize  = false;
+        resize_dir = RD_NONE;
+
+        if (!in_titlebar && win_pressed) {
+            // Win held in client/border area → check 16 px resize zone
+            resize_dir = detect_resize_dir(cx, cy, attrs.width, attrs.height);
+            if (resize_dir != RD_NONE) is_resize = true;
+        }
+
+        if (!in_titlebar && !win_pressed) {
+            // Plain click on client content — just focus, pass click through.
+            active_frame = None;
+            XAllowEvents(dpy, ReplayPointer, CurrentTime);
+            return;
+        }
+
+        // ── Start drag ────────────────────────────────────────────────────
         start_mouse = ev.xbutton;
-        XRaiseWindow(dpy, active_frame);
+        x_error_occurred = false;
+        XGetWindowAttributes(dpy, frame, &start_attrs);
+        XSync(dpy, False);
+        if (x_error_occurred) {
+            active_frame = None;
+            XAllowEvents(dpy, AsyncPointer, CurrentTime);
+            return;
+        }
+
+        // Change the grab cursor to reflect the operation.
+        Cursor drag_cur = is_resize ? dir_cursor(resize_dir) : cursor_move;
+        XChangeActivePointerGrab(dpy,
+            ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+            drag_cur, CurrentTime);
+
+        // Unfreeze pointer (keep grab active for MotionNotify/ButtonRelease).
+        XAllowEvents(dpy, AsyncPointer, CurrentTime);
     }
 
     // ── MotionNotify ────────────────────────────────────────────────────────
-    else if (ev.type == MotionNotify && active_frame != None)
+    else if (ev.type == MotionNotify)
     {
+        // ── Hover cursor hints (no drag in progress) ──────────────────────
+        if (active_frame == None && frames.count(ev.xmotion.window)
+            && cursor_normal != None)
+        {
+            Window f = ev.xmotion.window;
+            if (win_pressed) {
+                x_error_occurred = false;
+                XWindowAttributes fa{};
+                XGetWindowAttributes(dpy, f, &fa);
+                XSync(dpy, False);
+                if (!x_error_occurred) {
+                    ResizeDir d = detect_resize_dir(
+                        ev.xmotion.x, ev.xmotion.y, fa.width, fa.height);
+                    XDefineCursor(dpy, f, d != RD_NONE ? dir_cursor(d) : cursor_normal);
+                }
+            } else {
+                XDefineCursor(dpy, f, cursor_normal);
+            }
+        }
+
+        if (active_frame == None) return;
+
+        // ── Drag in progress ──────────────────────────────────────────────
         if (!window_alive(dpy, active_frame)) {
             hide_tile_overlay(dpy);
             active_frame = None;
@@ -571,20 +715,65 @@ void handle_wm_events(Display* dpy, XEvent& ev)
         int dx = ev.xmotion.x_root - start_mouse.x_root;
         int dy = ev.xmotion.y_root - start_mouse.y_root;
 
-        if (win_pressed) {
-            // Resize — no tiling during resize
+        if (is_resize) {
+            // Directional resize — no tiling overlay during resize
             if (current_zone != ZONE_NONE) hide_tile_overlay(dpy);
-            int nw = std::max(120, start_attrs.width  + dx);
-            int nh = std::max( 60, start_attrs.height + dy);
-            XMoveResizeWindow(dpy, active_frame, start_attrs.x, start_attrs.y, nw, nh);
+
+            int nx = start_attrs.x, ny = start_attrs.y;
+            int nw = start_attrs.width, nh = start_attrs.height;
+
+            switch (resize_dir) {
+                case RD_E:
+                    nw = std::max(120, nw + dx);
+                    break;
+                case RD_S:
+                    nh = std::max(80, nh + dy);
+                    break;
+                case RD_SE:
+                    nw = std::max(120, nw + dx);
+                    nh = std::max(80,  nh + dy);
+                    break;
+                case RD_N:
+                    nh = std::max(80, nh - dy);
+                    ny = start_attrs.y + (start_attrs.height - nh);
+                    break;
+                case RD_W:
+                    nw = std::max(120, nw - dx);
+                    nx = start_attrs.x + (start_attrs.width - nw);
+                    break;
+                case RD_NW:
+                    nw = std::max(120, nw - dx);
+                    nh = std::max(80,  nh - dy);
+                    nx = start_attrs.x + (start_attrs.width  - nw);
+                    ny = start_attrs.y + (start_attrs.height - nh);
+                    break;
+                case RD_NE:
+                    nw = std::max(120, nw + dx);
+                    nh = std::max(80,  nh - dy);
+                    ny = start_attrs.y + (start_attrs.height - nh);
+                    break;
+                case RD_SW:
+                    nw = std::max(120, nw - dx);
+                    nh = std::max(80,  nh + dy);
+                    nx = start_attrs.x + (start_attrs.width - nw);
+                    break;
+                default: break;
+            }
+
+            XMoveResizeWindow(dpy, active_frame, nx, ny, nw, nh);
             if (frames.count(active_frame))
                 XMoveResizeWindow(dpy, frames[active_frame], 4, 32, nw - 8, nh - 40);
-        } else {
-            // Move — update position and check tile zones
-            XMoveWindow(dpy, active_frame, start_attrs.x + dx, start_attrs.y + dy);
 
+        } else {
+            // Move — clamp so titlebar always stays on-screen
             int sw = DisplayWidth(dpy,  DefaultScreen(dpy));
             int sh = DisplayHeight(dpy, DefaultScreen(dpy));
+
+            int nx = start_attrs.x + dx;
+            int ny = std::max(0, start_attrs.y + dy);   // never above top edge
+
+            XMoveWindow(dpy, active_frame, nx, ny);
+
             TileZone zone = detect_zone(ev.xmotion.x_root, ev.xmotion.y_root, sw, sh);
 
             if (zone != current_zone) {
@@ -594,7 +783,6 @@ void handle_wm_events(Display* dpy, XEvent& ev)
                 else
                     hide_tile_overlay(dpy);
             } else if (zone != ZONE_NONE && tile_overlay != None) {
-                // Keep overlay above the moving frame
                 XRaiseWindow(dpy, tile_overlay);
             }
         }
@@ -606,6 +794,11 @@ void handle_wm_events(Display* dpy, XEvent& ev)
         if (active_frame != None && current_zone != ZONE_NONE)
             apply_tile(dpy, active_frame, current_zone);
         hide_tile_overlay(dpy);
+        // Restore normal cursor on whichever frame was being dragged
+        if (active_frame != None && cursor_normal != None)
+            XDefineCursor(dpy, active_frame, cursor_normal);
+        is_resize  = false;
+        resize_dir = RD_NONE;
         active_frame = None;
     }
 
