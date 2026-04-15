@@ -22,4 +22,20 @@ void minimize_window(Display* dpy, Window client);
 bool is_main_window(Display* dpy, Window win);
 bool is_ignored_window(Display* dpy, Window win);
 
+// Tiling zones — detected from cursor position while dragging
+enum TileZone {
+    ZONE_NONE  = 0,
+    ZONE_LEFT,   // left half
+    ZONE_RIGHT,  // right half
+    ZONE_TOP,    // top half
+    ZONE_TL,     // top-left quarter
+    ZONE_TR,     // top-right quarter
+    ZONE_BL,     // bottom-left quarter
+    ZONE_BR      // bottom-right quarter
+};
+
+// Creates the overlay window used to preview tile zones during drags.
+// Call once after init_taskbar, before the event loop.
+void init_wm_overlay(Display* dpy);
+
 #endif

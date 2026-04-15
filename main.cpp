@@ -21,6 +21,7 @@ int main()
 
     init_hotkeys(display, root);
     init_taskbar(display, root);
+    init_wm_overlay(display);
 
     XEvent ev;
     while (true) {
