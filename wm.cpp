@@ -660,14 +660,57 @@ void handle_wm_events(Display* dpy, XEvent& ev)
         Window frame = frame_of(cr.window);
 
         if (frame != None && window_alive(dpy, frame)) {
+            // If the window is already maximized, ignore size requests entirely —
+            // apps like GIMP keep re-requesting their preferred (huge) size.
+            if (is_maximized.count(frame) && is_maximized[frame]) {
+                // Still need to tell the client what size it actually has.
+                XWindowAttributes fa{};
+                x_error_occurred = false;
+                XGetWindowAttributes(dpy, cr.window, &fa);
+                XSync(dpy, False);
+                if (!x_error_occurred) {
+                    XEvent cfg{};
+                    cfg.xconfigure.type              = ConfigureNotify;
+                    cfg.xconfigure.send_event        = True;
+                    cfg.xconfigure.display           = dpy;
+                    cfg.xconfigure.event             = cr.window;
+                    cfg.xconfigure.window            = cr.window;
+                    cfg.xconfigure.x                 = 4;
+                    cfg.xconfigure.y                 = 32;
+                    cfg.xconfigure.width             = fa.width;
+                    cfg.xconfigure.height            = fa.height;
+                    cfg.xconfigure.border_width      = 0;
+                    cfg.xconfigure.above             = None;
+                    cfg.xconfigure.override_redirect = False;
+                    XSendEvent(dpy, cr.window, False, StructureNotifyMask, &cfg);
+                }
+                return;
+            }
+
             if (cr.value_mask & (CWWidth | CWHeight)) {
                 x_error_occurred = false;
                 XWindowAttributes fa{};
                 XGetWindowAttributes(dpy, frame, &fa);
                 XSync(dpy, False);
                 if (!x_error_occurred) {
+                    int sw = DisplayWidth(dpy,  DefaultScreen(dpy));
+                    int sh = DisplayHeight(dpy, DefaultScreen(dpy));
+                    const int max_cw = sw - 8;
+                    const int max_ch = sh - BAR_H - 40;
+
                     int nw = (cr.value_mask & CWWidth)  ? cr.width  + 8  : fa.width;
                     int nh = (cr.value_mask & CWHeight) ? cr.height + 40 : fa.height;
+
+                    // Cap to usable area; if it hits the cap, maximize instead.
+                    bool now_oversized = (nw - 8 > max_cw) || (nh - 40 > max_ch);
+                    if (now_oversized) {
+                        maximize_window(dpy, cr.window);
+                        saved_geometries[frame] = {
+                            (sw - 800) / 2, (sh - 640) / 2, 808, 640
+                        };
+                        return;
+                    }
+
                     XResizeWindow(dpy, frame, nw, nh);
                 }
             }

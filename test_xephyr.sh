@@ -170,8 +170,8 @@ fi
 # ── 2. Start Xephyr ────────────────────────────────────────────────────────────
 
 echo ""
-echo "[2/6] Starting Xephyr on $TEST_DISPLAY (1280x720)..."
-Xephyr -br -ac -noreset -screen 1280x720 -dpi 96 "$TEST_DISPLAY" 2>/dev/null &
+echo "[2/6] Starting Xephyr on $TEST_DISPLAY (1920x1080)..."
+Xephyr -br -ac -noreset -screen 1920x1080 -dpi 96 "$TEST_DISPLAY" 2>/dev/null &
 XE_PID=$!
 wait_for_socket
 pass "Xephyr running  (PID $XE_PID)"
